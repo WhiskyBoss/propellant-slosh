@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>燃料晃動動力學 Propellant Slosh</title>
+<style>
+:root{--bg:#0a0d14;--panel:#141a28;--panel2:#0e1320;--ink:#e9eef7;--mut:#94a3bb;--acc:#ffb347;--acc2:#4fd1c5;--bad:#ff7a7a;--ok:#5ee08a;--line:#26314a}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:radial-gradient(1100px 600px at 15% -10%,#173a3a 0,var(--bg) 55%);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC","PingFang TC",sans-serif;line-height:1.55}
+header{padding:22px 16px 6px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(24px,5vw,38px)}h1 .en{color:var(--acc2);font-size:.55em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:74ch}
+main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:18px}.card h2 span{color:var(--acc2);font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin-left:6px}
+.grid{display:grid;gap:12px}@media(min-width:860px){.grid.side{grid-template-columns:340px 1fr}.grid.two{grid-template-columns:1fr 1fr}}
+.ctl{margin-bottom:10px}.ctl label{display:flex;justify-content:space-between;font-size:13px;color:var(--mut)}
+.ctl label b{color:var(--acc);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.btnrow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+button{background:transparent;color:var(--acc2);border:1px solid var(--line);border-radius:10px;padding:10px 6px;font:inherit;font-weight:700;cursor:pointer;font-size:14px}
+button.on{background:var(--acc);color:#1a1200;border-color:var(--acc)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-bottom:12px}
+.kpi{background:#0a0f1c;border:1px solid var(--line);border-radius:11px;padding:10px}
+.kpi b{display:block;font-size:19px;color:var(--acc)} .kpi small{color:var(--mut)}
+.kpi.bad b{color:var(--bad)} .kpi.good b{color:var(--ok)}
+canvas{width:100%;height:auto;display:block;background:#080c16;border:1px solid var(--line);border-radius:11px}
+.note{color:var(--mut);font-size:13px}.verdict{font-size:15px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:#0a0f1c}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--mut)}td:first-child,th:first-child{text-align:left}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px}
+code{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+<h1>燃料晃動動力學<span class="en">Propellant Slosh Dynamics</span></h1>
+<p class="sub">把貯箱內液體的第一晃動模態等效成一支單擺（equivalent pendulum），與太空船姿態 PD 控制迴路耦合模擬：晃動共振如何侵蝕相位裕度（stability margin erosion），以及致動器飽和＋死區如何激發持續振盪的極限環（limit cycle）。</p>
+</header>
+<main>
+<section class="card">
+<h2>模擬<span>Simulation</span></h2>
+<div class="grid side">
+<div>
+<div class="btnrow">
+<button data-preset="stable" class="on">穩定設計</button>
+<button data-preset="marginal">裕度侵蝕</button>
+<button data-preset="limit">極限環</button>
+</div>
+<div id="controls"></div>
+<p class="note">貯箱為圓柱形、高 = 2R；單擺樞軸位於質心後方 d 處。軸向加速度 a（推力／重力）提供晃動回復力。初始姿態誤差 θ₀ 激發系統，其餘狀態為零。</p>
+</div>
+<div>
+<div class="kpis" id="kpis"></div>
+<p class="verdict" id="verdict"></p>
+<canvas id="ts" width="680" height="330" aria-label="姿態角與晃動角時間歷程"></canvas>
+<p class="note"><span style="color:var(--acc)">— 姿態角 θ</span>　<span style="color:var(--acc2)">— 晃動擺角 φ（相對船體）</span>　灰色虛線為死區邊界。RK4 積分 60 秒。</p>
+<canvas id="bode" width="680" height="300" aria-label="開迴路波德圖"></canvas>
+<p class="note">開迴路 L(jω)=(K<sub>p</sub>+jωK<sub>d</sub>)·P(jω)/(1+jωτ)：<span style="color:var(--acc)">含晃動</span> vs <span style="color:#94a3bb">剛體（液體鎖定）</span>。晃動在 ω<sub>s</sub> 附近造成反共振凹陷與其後的共振峰，相位急遽下墜，侵蝕相位裕度。</p>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>線性化特徵值<span>Eigenvalues</span></h2>
+<div class="grid two">
+<div><table id="eigs"><thead><tr><th>模態</th><th>實部 (1/s)</th><th>頻率 (Hz)</th><th>阻尼比 ζ</th></tr></thead><tbody></tbody></table></div>
+<p class="note">狀態 [θ, θ̇, φ, φ̇, τ<sub>act</sub>] 在平衡點線性化（不含飽和／死區），特徵多項式以 Faddeev–LeVerrier 法求得、Durand–Kerner 法求根。任一實部 &gt; 0 即線性不穩定；即使線性穩定，飽和與死區仍可能造成極限環——這正是上方時域模擬要示範的非線性效應。</p>
+</div>
+</section>
+
+<section class="card">
+<h2>模型說明<span>Model</span></h2>
+<p class="note">圓柱貯箱第一晃動模態（ξ₁=1.8412 為 Bessel 函數 J₁′ 的第一根）：ω<sub>s</sub>²=(ξ₁a/R)·tanh(ξ₁h/R)，等效擺長 ℓ=a/ω<sub>s</sub>²，晃動質量比 m₁/m<sub>液</sub>≈[2/(ξ₁(ξ₁²−1))]·(R/h)·tanh(ξ₁h/R)（Dodge 等效機械模型近似）。耦合方程式由 Lagrange 方程式導出：質量矩陣 M=[[I+m₁(d+ℓ)², m₁ℓ(d+ℓ)],[m₁ℓ(d+ℓ), m₁ℓ²]]、剛度 K=m₁aℓ[[1,1],[1,1]]、晃動阻尼 c=2ζω<sub>s</sub>m₁ℓ²。控制器 τ=−(K<sub>p</sub>θ<sub>e</sub>+K<sub>d</sub>θ̇)，θ<sub>e</sub> 為死區後誤差，經力矩飽和與一階致動器延遲 τ<sub>lag</sub> 作用於船體。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明 Disclaimer：</strong>本網站為非營利教育用途。等效單擺、質量比與耦合方程式皆為示意／教學模型（小角度、單一模態、平面運動），未含高階模態、液面非線性、擋板阻尼與三維效應；結果不可用於真實太空船設計或飛控參數設定。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+var XI=1.841183781; // first root of J1'
+var D2R=Math.PI/180,R2D=180/Math.PI;
+
+var DEFAULTS={tankR:0.8,fill:0.5,liquidMass:400,accel:3,inertia:1200,pivotD:0.6,
+  Kp:550,Kd:1150,sloshZeta:0.015,tauMax:4000,deadbandDeg:0.02,actuatorLagMs:40,theta0Deg:3,duration:60};
+var PRESETS={
+  stable:{},
+  marginal:{Kp:3500,Kd:2200,sloshZeta:0.005,tauMax:6000,deadbandDeg:0.02,actuatorLagMs:60},
+  limit:{Kp:5200,Kd:650,sloshZeta:0.002,tauMax:250,deadbandDeg:0.15,actuatorLagMs:120,theta0Deg:3}
+};
+function withDefaults(p){var o={},k;for(k in DEFAULTS)o[k]=DEFAULTS[k];if(p)for(k in p)o[k]=p[k];return o;}
+
+/* Equivalent pendulum parameters (Dodge model, cylindrical tank) */
+function sloshParams(p){
+  p=withDefaults(p);
+  var H=2*p.tankR,h=Math.max(0.02,p.fill)*H;
+  var th=Math.tanh(XI*h/p.tankR);
+  var omega=Math.sqrt(XI*p.accel/p.tankR*th);
+  var ell=p.accel/(omega*omega);
+  var massRatio=Math.min(0.95,(2/(XI*(XI*XI-1)))*(p.tankR/h)*th);
+  var m1=massRatio*p.liquidMass;
+  var c=2*p.sloshZeta*omega*m1*ell*ell;
+  return {tankH:H,liquidH:h,omega:omega,freqHz:omega/(2*Math.PI),pendulumLen:ell,
+          massRatio:massRatio,sloshMass:m1,dampingC:c,
+          rigidInertia:p.inertia+m1*Math.pow(p.pivotD+ell,2)};
+}
+
+/* Coupled equations: M qdd + C qd + K q = [tau,0], q=[theta,phi] */
+function matrices(p){
+  var s=sloshParams(p),m=s.sloshMass,l=s.pendulumLen,d=p.pivotD;
+  var M=[[p.inertia+m*(d+l)*(d+l),m*l*(d+l)],[m*l*(d+l),m*l*l]];
+  var K0=m*p.accel*l;
+  var K=[[K0,K0],[K0,K0]],C=[[0,0],[0,s.dampingC]];
+  var det=M[0][0]*M[1][1]-M[0][1]*M[1][0];
+  var Minv=[[M[1][1]/det,-M[0][1]/det],[-M[1][0]/det,M[0][0]/det]];
+  return {M:M,K:K,C:C,Minv:Minv,slosh:s};
+}
+function deriv(p,mt,x){
+  var th=x[0],thd=x[1],phi=x[2],phid=x[3],tau=x[4];
+  var thE=Math.sign(th)*Math.max(0,Math.abs(th)-p.deadbandDeg*D2R);
+  var cmd=-(p.Kp*thE+p.Kd*thd);
+  cmd=Math.max(-p.tauMax,Math.min(p.tauMax,cmd));
+  var lag=Math.max(1e-4,p.actuatorLagMs/1000);
+  var tauD=(cmd-tau)/lag;
+  var rhs=[tau-mt.K[0][0]*th-mt.K[0][1]*phi-mt.C[0][1]*phid,
+           -mt.K[1][0]*th-mt.K[1][1]*phi-mt.C[1][1]*phid];
+  var thdd=mt.Minv[0][0]*rhs[0]+mt.Minv[0][1]*rhs[1];
+  var phidd=mt.Minv[1][0]*rhs[0]+mt.Minv[1][1]*rhs[1];
+  return [thd,thdd,phid,phidd,tauD];
+}
+function simulate(pIn){
+  var p=withDefaults(pIn),mt=matrices(p);
+  var dt=0.005,T=p.duration,steps=Math.round(T/dt);
+  var x=[p.theta0Deg*D2R,0,0,0,0];
+  var t=[],theta=[],phi=[],tauArr=[];
+  var sampleEvery=Math.max(1,Math.round(0.05/dt));
+  for(var i=0;i<=steps;i++){
+    if(i%sampleEvery===0){t.push(i*dt);theta.push(x[0]*R2D);phi.push(x[2]*R2D);tauArr.push(x[4]);}
+    if(i===steps)break;
+    var k1=deriv(p,mt,x);
+    var x2=x.map(function(v,j){return v+dt/2*k1[j];}),k2=deriv(p,mt,x2);
+    var x3=x.map(function(v,j){return v+dt/2*k2[j];}),k3=deriv(p,mt,x3);
+    var x4=x.map(function(v,j){return v+dt*k3[j];}),k4=deriv(p,mt,x4);
+    x=x.map(function(v,j){return v+dt/6*(k1[j]+2*k2[j]+2*k3[j]+k4[j]);});
+    if(!isFinite(x[0])||Math.abs(x[0])>1e4)break;
+  }
+  // limit-cycle / settling metrics on last third
+  var n=theta.length,start=Math.floor(n*2/3),amp=0,rms=0,cross=[];
+  for(var j=start;j<n;j++){amp=Math.max(amp,Math.abs(theta[j]));rms+=theta[j]*theta[j];
+    if(j>start&&theta[j-1]<=0&&theta[j]>0)cross.push(t[j]);}
+  rms=Math.sqrt(rms/Math.max(1,n-start));
+  var period=null;
+  if(cross.length>=2)period=(cross[cross.length-1]-cross[0])/(cross.length-1);
+  var phiAmp=0;for(var q=start;q<n;q++)phiAmp=Math.max(phiAmp,Math.abs(phi[q]));
+  var maxTau=0;tauArr.forEach(function(v){maxTau=Math.max(maxTau,Math.abs(v));});
+  return {t:t,thetaDeg:theta,phiDeg:phi,tau:tauArr,slosh:mt.slosh,
+    limitCycleAmpDeg:amp,limitCycleRmsDeg:rms,limitCyclePeriodSec:period,
+    phiAmpDeg:phiAmp,maxTau:maxTau,finalThetaDeg:theta[n-1]};
+}
+
+/* Plant frequency response P(jw)=theta/tau (complex 2x2 solve) */
+function plantResponse(pIn,omega,withSlosh){
+  var p=withDefaults(pIn),mt=matrices(p),s=mt.slosh;
+  var lag=p.actuatorLagMs/1000;
+  var act={re:1/(1+omega*omega*lag*lag),im:-omega*lag/(1+omega*omega*lag*lag)};
+  if(!withSlosh){ // rigid: liquid locked
+    var den=-s.rigidInertia*omega*omega;
+    return {re:act.re/den,im:act.im/den};
+  }
+  // A = -w^2 M + jw C + K ; solve A [th,phi]^T=[1,0]
+  function cx(re,im){return{re:re,im:im};}
+  function add(a,b){return cx(a.re+b.re,a.im+b.im);}
+  function mul(a,b){return cx(a.re*b.re-a.im*b.im,a.re*b.im+a.im*b.re);}
+  function div(a,b){var d=b.re*b.re+b.im*b.im;return cx((a.re*b.re+a.im*b.im)/d,(a.im*b.re-a.re*b.im)/d);}
+  var w2=omega*omega;
+  var a11=cx(-w2*mt.M[0][0]+mt.K[0][0],0),a12=cx(-w2*mt.M[0][1]+mt.K[0][1],0);
+  var a21=cx(-w2*mt.M[1][0]+mt.K[1][0],0),a22=cx(-w2*mt.M[1][1]+mt.K[1][1],omega*mt.C[1][1]);
+  var det=add(mul(a11,a22),mul(cx(-1,0),mul(a12,a21)));
+  var th=div(a22,det);
+  return mul(th,act);
+}
+function openLoop(p,omega,withSlosh){
+  var P=plantResponse(p,omega,withSlosh);
+  // (Kp + jw Kd) * P
+  return {re:p.Kp*P.re-omega*p.Kd*P.im,im:p.Kp*P.im+omega*p.Kd*P.re};
+}
+function phaseMargin(pIn,withSlosh){
+  var p=withDefaults(pIn),crossings=[],prev=null;
+  for(var i=0;i<=400;i++){
+    var w=Math.pow(10,-2+ i/400* (Math.log10(60)+2));
+    var L=openLoop(p,w,withSlosh),mag=Math.hypot(L.re,L.im);
+    var cur={w:w,mag:mag,phase:Math.atan2(L.im,L.re)*R2D};
+    if(prev&&(prev.mag-1)*(cur.mag-1)<0){
+      var f=(Math.log(prev.mag))/(Math.log(prev.mag)-Math.log(cur.mag));
+      var wc=prev.w*Math.pow(cur.w/prev.w,f);
+      var Lc=openLoop(p,wc,withSlosh);
+      var ph=Math.atan2(Lc.im,Lc.re)*R2D; if(ph>0)ph-=360;
+      crossings.push({omegaC: wc,phaseMarginDeg:180+ph});
+    }
+    prev=cur;
+  }
+  if(!crossings.length)return {omegaC:null,phaseMarginDeg:null,crossings:crossings};
+  // Primary gain crossover = lowest-frequency crossing. Higher crossings near the
+  // slosh resonance indicate conditional stability; quantified by resonancePeak().
+  return {omegaC:crossings[0].omegaC,phaseMarginDeg:crossings[0].phaseMarginDeg,crossings:crossings};
+}
+
+/* Resonance-peak gain margin: slosh pole-zero pair creates a peak in |L| just
+   above the anti-resonance; if it rises above 0 dB the loop is only conditionally
+   stable and saturation/deadband can sustain a limit cycle. */
+function resonancePeak(pIn){
+  var p=withDefaults(pIn),ws=sloshParams(p).omega,best={omega:ws,peakDb:-1e9};
+  for(var i=0;i<=200;i++){
+    var w=ws*Math.pow(10,-0.25+i/200*0.55);
+    var L=openLoop(p,w,true),db=20*Math.log10(Math.max(1e-12,Math.hypot(L.re,L.im)));
+    if(db>best.peakDb)best={omega:w,peakDb:db};
+  }
+  var Lr=openLoop(p,best.omega,false);
+  best.rigidDb=20*Math.log10(Math.max(1e-12,Math.hypot(Lr.re,Lr.im)));
+  best.gainMarginDb=-best.peakDb;
+  best.erosionDb=best.peakDb-best.rigidDb;
+  return best;
+}
+
+/* Linearized eigenvalues (5-state) */
+function stateMatrix(pIn){
+  var p=withDefaults(pIn),mt=matrices(p),lag=Math.max(1e-4,p.actuatorLagMs/1000);
+  // qdd = Minv([tau,0]-Kq-Cqd)
+  function row(r){
+    return [-(mt.Minv[r][0]*mt.K[0][0]+mt.Minv[r][1]*mt.K[1][0]),
+            -(mt.Minv[r][1]*mt.C[1][1])*0, // theta_d coeff filled below (only phi_d damping)
+            -(mt.Minv[r][0]*mt.K[0][1]+mt.Minv[r][1]*mt.K[1][1]),
+            -(mt.Minv[r][1]*mt.C[1][1]),
+            mt.Minv[r][0]];
+  }
+  var r0=row(0),r1=row(1);
+  return [[0,1,0,0,0],r0,[0,0,0,1,0],r1,[-p.Kp/lag,-p.Kd/lag,0,0,-1/lag]];
+}
+function charPoly(A){
+  var n=A.length,I=[],i,j,k;
+  for(i=0;i<n;i++){I.push([]);for(j=0;j<n;j++)I[i].push(i===j?1:0);}
+  var coeffs=[1],Mk=I.map(function(r){return r.slice();});
+  for(k=1;k<=n;k++){
+    var AM=[];for(i=0;i<n;i++){AM.push([]);for(j=0;j<n;j++){var s=0;for(var q=0;q<n;q++)s+=A[i][q]*Mk[q][j];AM[i].push(s);}}
+    var tr=0;for(i=0;i<n;i++)tr+=AM[i][i];
+    var ck=-tr/k;coeffs.push(ck);
+    Mk=AM.map(function(r,i2){return r.map(function(v,j2){return v+(i2===j2?ck:0);});});
+  }
+  return coeffs; // lambda^n + c1 lambda^(n-1)+...
+}
+function polyRoots(coeffs){
+  var n=coeffs.length-1,roots=[],i,j;
+  for(i=0;i<n;i++){var a=2*Math.PI*i/n+0.4;roots.push({re:Math.cos(a)*1.3,im:Math.sin(a)*1.3});}
+  function evalP(z){var r={re:coeffs[0],im:0};
+    for(var k=1;k<=n;k++){var nr=r.re*z.re-r.im*z.im+coeffs[k],ni=r.re*z.im+r.im*z.re;r={re:nr,im:ni};}
+    return r;}
+  for(var iter=0;iter<300;iter++){
+    var maxd=0;
+    for(i=0;i<n;i++){
+      var pz=evalP(roots[i]),den={re:1,im:0};
+      for(j=0;j<n;j++)if(j!==i){var d={re:roots[i].re-roots[j].re,im:roots[i].im-roots[j].im};
+        den={re:den.re*d.re-den.im*d.im,im:den.re*d.im+den.im*d.re};}
+      var dd=den.re*den.re+den.im*den.im;if(dd===0)continue;
+      var delta={re:(pz.re*den.re+pz.im*den.im)/dd,im:(pz.im*den.re-pz.re*den.im)/dd};
+      roots[i]={re:roots[i].re-delta.re,im:roots[i].im-delta.im};
+      maxd=Math.max(maxd,Math.hypot(delta.re,delta.im));
+    }
+    if(maxd<1e-12)break;
+  }
+  return roots;
+}
+function eigenvalues(pIn){
+  var roots=polyRoots(charPoly(stateMatrix(pIn)));
+  return roots.map(function(r){
+    var wn=Math.hypot(r.re,r.im);
+    return {re:r.re,im:r.im,freqHz:Math.abs(r.im)/(2*Math.PI),zeta:wn>0?-r.re/wn:0};
+  }).sort(function(a,b){return b.re-a.re;});
+}
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var CONTROLS=[
+ ['fill','液位填充率',0.05,0.95,0.01,function(v){return Math.round(v*100)+' %';}],
+ ['tankR','貯箱半徑 R (m)',0.3,1.6,0.05,function(v){return v.toFixed(2);},],
+ ['liquidMass','液體質量 (kg)',50,1500,10,function(v){return v;},],
+ ['accel','軸向加速度 a (m/s²)',0.2,12,0.1,function(v){return v.toFixed(1);},],
+ ['inertia','船體慣量 I (kg·m²)',200,6000,50,function(v){return v;},],
+ ['pivotD','樞軸距質心 d (m)',0,1.6,0.05,function(v){return v.toFixed(2);},],
+ ['Kp','比例增益 Kp (N·m/rad)',100,9000,50,function(v){return v;},],
+ ['Kd','微分增益 Kd (N·m·s/rad)',0,4000,25,function(v){return v;},],
+ ['sloshZeta','晃動阻尼比 ζ',0.0005,0.05,0.0005,function(v){return v.toFixed(4);},],
+ ['tauMax','力矩飽和 τmax (N·m)',100,12000,50,function(v){return v;},],
+ ['deadbandDeg','死區 (°)',0,0.5,0.01,function(v){return v.toFixed(2);},],
+ ['actuatorLagMs','致動器延遲 (ms)',0,300,5,function(v){return v;},],
+ ['theta0Deg','初始姿態誤差 θ₀ (°)',0.2,10,0.1,function(v){return v.toFixed(1);},]
+];
+var params=withDefaults(null),state={result:null,params:params};
+function buildControls(){
+  var host=$('controls');host.innerHTML='';
+  CONTROLS.forEach(function(c){
+    var div=document.createElement('div');div.className='ctl';
+    div.innerHTML='<label>'+c[1]+'<b id="v-'+c[0]+'"></b></label>'+
+      '<input type="range" id="c-'+c[0]+'" min="'+c[2]+'" max="'+c[3]+'" step="'+c[4]+'">';
+    host.appendChild(div);
+    var inp=div.querySelector('input');
+    inp.addEventListener('input',function(){params[c[0]]=parseFloat(inp.value);syncLabels();run();});
+  });
+}
+function syncControls(){CONTROLS.forEach(function(c){$('c-'+c[0]).value=params[c[0]];});syncLabels();}
+function syncLabels(){CONTROLS.forEach(function(c){$('v-'+c[0]).textContent=c[5](params[c[0]]);});}
+
+function axes(ctx,x0,y0,x1,y1,ylabel){
+  ctx.strokeStyle='#26314a';ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+  ctx.fillStyle='#94a3bb';ctx.font='12px system-ui';ctx.textAlign='left';ctx.fillText(ylabel,x0,y0-6);
+}
+function drawTS(res){
+  var cv=$('ts');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var x0=52,x1=W-14,y0=26,y1=H-34,mid=(y0+y1)/2;
+  var ymax=0.5;res.thetaDeg.concat(res.phiDeg).forEach(function(v){ymax=Math.max(ymax,Math.abs(v));});
+  ymax*=1.1;
+  axes(ctx,x0,y0,x1,y1,'角度 (°)　±'+ymax.toFixed(1));
+  ctx.strokeStyle='#3a4767';ctx.beginPath();ctx.moveTo(x0,mid);ctx.lineTo(x1,mid);ctx.stroke();
+  var db=params.deadbandDeg;
+  ctx.setLineDash([4,4]);ctx.strokeStyle='#5a6a8f';
+  [db,-db].forEach(function(v){var y=mid-v/ymax*(y1-y0)/2;ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();});
+  ctx.setLineDash([]);
+  function plot(arr,color){ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    arr.forEach(function(v,i){var x=x0+res.t[i]/params.duration*(x1-x0),y=mid-v/ymax*(y1-y0)/2;
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();ctx.lineWidth=1;}
+  plot(res.phiDeg,'#4fd1c5');plot(res.thetaDeg,'#ffb347');
+  ctx.fillStyle='#94a3bb';ctx.fillText('0 s',x0,y1+18);ctx.textAlign='right';
+  ctx.fillText(params.duration+' s',x1,y1+18);ctx.textAlign='left';
+}
+function drawBode(){
+  var cv=$('bode');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var x0=52,x1=W-14,top=26,midH=(H-70)/2;
+  function X(w){return x0+(Math.log10(w)+2)/(Math.log10(60)+2)*(x1-x0);}
+  // magnitude
+  axes(ctx,x0,top,x1,top+midH,'|L| (dB)');
+  axes(ctx,x0,top+midH+34,x1,H-30,'∠L (°)');
+  ctx.strokeStyle='#3a4767';
+  var y0db=top+midH/2;ctx.beginPath();ctx.moveTo(x0,y0db);ctx.lineTo(x1,y0db);ctx.stroke();
+  var yPh=top+midH+34+(H-30-(top+midH+34))* (180/270);
+  ctx.beginPath();ctx.moveTo(x0,yPh);ctx.lineTo(x1,yPh);ctx.stroke();
+  ctx.fillStyle='#94a3bb';ctx.fillText('-180°',x0+4,yPh-4);ctx.fillText('0 dB',x0+4,y0db-4);
+  [true,false].forEach(function(withSlosh){
+    ctx.strokeStyle=withSlosh?'#ffb347':'#94a3bb';ctx.lineWidth=withSlosh?2:1.4;
+    ctx.beginPath();var started=false;
+    for(var i=0;i<=240;i++){var w=Math.pow(10,-2+i/240*(Math.log10(60)+2));
+      var L=openLoop(params,w,withSlosh),db=20*Math.log10(Math.max(1e-9,Math.hypot(L.re,L.im)));
+      var y=top+midH/2-db/60*midH;y=Math.max(top,Math.min(top+midH,y));
+      started?ctx.lineTo(X(w),y):ctx.moveTo(X(w),y);started=true;}
+    ctx.stroke();
+    ctx.beginPath();started=false;var prevPh=null,offset=0;
+    for(var j=0;j<=240;j++){var w2=Math.pow(10,-2+j/240*(Math.log10(60)+2));
+      var L2=openLoop(params,w2,withSlosh),ph=Math.atan2(L2.im,L2.re)*R2D;
+      if(prevPh!==null){if(ph-prevPh>180)offset-=360;if(ph-prevPh<-180)offset+=360;}
+      prevPh=ph;ph+=offset;if(ph>0)ph-=360;
+      var y2=top+midH+34+( -ph/270)*(H-30-(top+midH+34));
+      y2=Math.max(top+midH+34,Math.min(H-30,y2));
+      started?ctx.lineTo(X(w2),y2):ctx.moveTo(X(w2),y2);started=true;}
+    ctx.stroke();ctx.lineWidth=1;
+  });
+  var ws=sloshParams(params).omega;
+  ctx.strokeStyle='#4fd1c5';ctx.setLineDash([4,4]);
+  ctx.beginPath();ctx.moveTo(X(ws),top);ctx.lineTo(X(ws),H-30);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#4fd1c5';ctx.fillText('ωs='+ws.toFixed(2),X(ws)+4,top+14);
+  ctx.fillStyle='#94a3bb';ctx.fillText('ω (rad/s, log)',x0,H-10);
+}
+function run(){
+  var res=simulate(params);state.result=res;state.params=params;
+  var s=res.slosh,pmS=phaseMargin(params,true),pmR=phaseMargin(params,false);
+  var eigs=eigenvalues(params),maxRe=eigs[0].re;
+  var peak=resonancePeak(params);
+  var erosion=(pmR.phaseMarginDeg!=null&&pmS.phaseMarginDeg!=null)?pmR.phaseMarginDeg-pmS.phaseMarginDeg:null;
+  function kpi(v,label,cls){return '<div class="kpi '+(cls||'')+'"><b>'+v+'</b><small>'+label+'</small></div>';}
+  $('kpis').innerHTML=
+    kpi(s.freqHz.toFixed(3)+' Hz','晃動頻率 ωs/2π（ωs='+s.omega.toFixed(2)+' rad/s）')+
+    kpi(Math.round(s.sloshMass)+' kg','晃動質量 m₁（佔液體 '+Math.round(s.massRatio*100)+'%）')+
+    kpi(s.pendulumLen.toFixed(2)+' m','等效擺長 ℓ')+
+    kpi(pmS.phaseMarginDeg==null?'—':pmS.phaseMarginDeg.toFixed(0)+'°','相位裕度（含晃動）',pmS.phaseMarginDeg<25?'bad':pmS.phaseMarginDeg<45?'':'good')+
+    kpi(pmR.phaseMarginDeg==null?'—':pmR.phaseMarginDeg.toFixed(0)+'°','相位裕度（剛體）')+
+    kpi(peak.gainMarginDb.toFixed(1)+' dB','共振峰增益裕度（峰值 @'+peak.omega.toFixed(2)+' rad/s）',peak.peakDb>0?'bad':'good')+
+    kpi('+'+peak.erosionDb.toFixed(1)+' dB','共振峰高出剛體（裕度侵蝕）',peak.erosionDb>6?'bad':'')+
+    kpi(res.limitCycleAmpDeg.toFixed(2)+'°','末段姿態振幅（極限環）',res.limitCycleAmpDeg>0.3?'bad':'good')+
+    kpi(maxRe.toFixed(3),'最大特徵值實部 (1/s)',maxRe>0?'bad':'good');
+  var verdict;
+  if(maxRe>0)verdict='🔴 線性不穩定：特徵值實部為正，晃動共振已被控制迴路激發；實務上靠飽和把振幅限制成大幅極限環。降低 Kp、提高 Kd 或增加晃動阻尼（擋板）可回復穩定。';
+  else if(res.limitCycleAmpDeg>Math.max(0.3,3*params.deadbandDeg))verdict='🟠 極限環：線性系統穩定，但死區＋飽和＋致動器延遲維持了約 '+res.limitCycleAmpDeg.toFixed(2)+'° 的持續振盪'+(res.limitCyclePeriodSec?'（週期約 '+res.limitCyclePeriodSec.toFixed(1)+' s）':'')+'。這是典型的晃動誘發極限環，縮小死區或降低增益可消除。';
+  else if(peak.peakDb>0)verdict='🟡 裕度侵蝕明顯：主交越相位裕度仍有 '+pmS.phaseMarginDeg.toFixed(0)+'°，但晃動共振峰已高出 0 dB（峰值 +'+peak.peakDb.toFixed(1)+' dB，比剛體高 '+peak.erosionDb.toFixed(1)+' dB），迴路僅條件穩定；填充率或加速度改變使 ωs 漂移、或致動器飽和時，可能激發極限環（gain stabilization 失效）。';
+  else verdict='🟢 穩定：姿態誤差收斂至死區附近，晃動被阻尼耗散，相位裕度充足。試著提高 Kp 或降低 ζ，觀察裕度如何被侵蝕。';
+  $('verdict').textContent=verdict;
+  var tb=$('eigs').querySelector('tbody');tb.innerHTML='';
+  eigs.forEach(function(e,i){
+    var tr=document.createElement('tr');
+    tr.innerHTML='<td>λ'+(i+1)+'</td><td>'+e.re.toFixed(4)+'</td><td>'+e.freqHz.toFixed(3)+'</td><td>'+e.zeta.toFixed(3)+'</td>';
+    tb.appendChild(tr);
+  });
+  drawTS(res);drawBode();
+}
+function init(){
+  buildControls();syncControls();
+  Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(btn){
+    btn.addEventListener('click',function(){
+      Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(b){b.classList.remove('on');});
+      btn.classList.add('on');
+      params=withDefaults(PRESETS[btn.getAttribute('data-preset')]);
+      syncControls();run();
+    });
+  });
+  run();
+}
+init(); // script is at end of <body>: DOM above is parsed
+
+window.__app={sloshParams:sloshParams,simulate:simulate,phaseMargin:phaseMargin,
+  plantResponse:plantResponse,openLoop:openLoop,resonancePeak:resonancePeak,eigenvalues:eigenvalues,stateMatrix:stateMatrix,
+  charPoly:charPoly,polyRoots:polyRoots,matrices:matrices,DEFAULTS:DEFAULTS,PRESETS:PRESETS,
+  withDefaults:withDefaults,state:state,XI:XI};
+})();
+</script>
+</body>
+</html>
